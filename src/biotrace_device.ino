@@ -1,40 +1,55 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
-#include <LiquidCrystal_I2C.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
 #include <DHT.h>
 #include <ArduinoJson.h>
 
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+
 #define DHTPIN 4
 #define DHTTYPE DHT11
-
-#define BTN_START 12
-#define BTN_RESET 14
-
-#define LED_WIFI 2
-#define LED_BATCH 15
-#define LED_ERROR 5
-#define LED_SEND 18
-
 DHT dht(DHTPIN, DHTTYPE);
-LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+const int botao1 = 13;
+const int botao2 = 26;
+
+const int led1 = 14;
+const int led2 = 23;
+const int led3 = 27;
+const int led4 = 25;
+
 Preferences prefs;
 
 String batchId = "";
 unsigned long lastSend = 0;
-const unsigned long sendInterval = 10000;
+const unsigned long sendInterval = 60000;
 
-const char* ssid = "SEU_WIFI";
-const char* password = "SUA_SENHA";
+const char* ssid = "<<SSID>>";
+const char* password = "<<PASSWORD>>";
 
-String API_BASE = "<<BASE_URL>>";
+String API_BASE = "<<API_URL>>";
 
-void lcdStatus(String l1, String l2 = "") {
-  lcd.clear();
-  lcd.setCursor(0, 0);
-  lcd.print(l1);
-  lcd.setCursor(0, 1);
-  lcd.print(l2);
+void centralizarTexto(String texto, int y) {
+  int16_t x1, y1;
+  uint16_t w, h;
+  display.getTextBounds(texto, 0, y, &x1, &y1, &w, &h);
+  int x = (SCREEN_WIDTH - w) / 2;
+  display.setCursor(x, y);
+  display.print(texto);
+}
+
+void showStatus(String l1, String l2 = "") {
+  display.clearDisplay();
+  display.setTextSize(2);
+  centralizarTexto(l1, 10);
+  if (l2.length() > 0) centralizarTexto(l2, 35);
+  display.display();
 }
 
 void loadBatch() {
@@ -52,22 +67,43 @@ void resetBatch() {
 }
 
 void updateLEDs() {
-  digitalWrite(LED_WIFI, WiFi.isConnected());
-  digitalWrite(LED_BATCH, batchId != "");
-  digitalWrite(LED_ERROR, batchId == "");
+  digitalWrite(led1, WiFi.isConnected());
+  digitalWrite(led2, batchId != "");
+  digitalWrite(led3, batchId == "");
 }
+
+void showBatch() {
+  display.clearDisplay();
+
+  display.setTextSize(2);
+  centralizarTexto("Lote", 0);
+
+  display.setTextSize(2);
+
+  int meio = batchId.length() / 2;
+  String p1 = batchId.substring(0, meio);
+  String p2 = batchId.substring(meio);
+
+  centralizarTexto(p1, 25);
+  centralizarTexto(p2, 45);
+
+  display.display();
+}
+
 
 void sendIoTUpdate() {
   float t = dht.readTemperature();
   float h = dht.readHumidity();
+
   if (isnan(t) || isnan(h)) {
-    lcdStatus("Erro no DHT!");
+    showStatus("ERRO DHT", "");
     return;
   }
 
-  digitalWrite(LED_SEND, HIGH);
+  digitalWrite(led4, HIGH);
 
   HTTPClient http;
+  http.setTimeout(60000);
   http.begin(API_BASE + "/events/iot");
   http.addHeader("Content-Type", "application/json");
 
@@ -82,48 +118,60 @@ void sendIoTUpdate() {
   http.POST(json);
   http.end();
 
-  lcdStatus("Enviado:", "T=" + String(t) + " H=" + String(h));
+  String l2 = "T=" + String(t, 1) + " H=" + String(h, 0);
+  showStatus("Enviado", l2);
 
-  delay(300);
-  digitalWrite(LED_SEND, LOW);
+  delay(5000);
+  showBatch();
+
+  digitalWrite(led4, LOW);
 }
 
 void setup() {
   Serial.begin(115200);
+  dht.begin();
 
-  pinMode(BTN_START, INPUT_PULLUP);
-  pinMode(BTN_RESET, INPUT_PULLUP);
-  pinMode(LED_WIFI, OUTPUT);
-  pinMode(LED_BATCH, OUTPUT);
-  pinMode(LED_ERROR, OUTPUT);
-  pinMode(LED_SEND, OUTPUT);
+  Wire.begin(32, 33);
 
-  lcd.init();
-  lcd.backlight();
-  lcdStatus("Iniciando...");
+  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+    while (true) {}
+  }
+
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+  display.setRotation(2);
+
+  pinMode(led1, OUTPUT);
+  pinMode(led2, OUTPUT);
+  pinMode(led3, OUTPUT);
+  pinMode(led4, OUTPUT);
+
+  pinMode(botao1, INPUT_PULLUP);
+  pinMode(botao2, INPUT_PULLUP);
 
   prefs.begin("biotrace", false);
   loadBatch();
 
-  lcdStatus("Conectando WiFi");
+  showStatus("Conectando", "WiFi");
   WiFi.begin(ssid, password);
   while (WiFi.status() != WL_CONNECTED) {
     delay(300);
-    digitalWrite(LED_WIFI, !digitalRead(LED_WIFI));
   }
 
-  digitalWrite(LED_WIFI, HIGH);
-  lcdStatus("WiFi conectado", WiFi.localIP().toString());
+  IPAddress ip = WiFi.localIP();
+  showStatus("WiFi OK", ip.toString());
 
-  dht.begin();
+  if (batchId != "") showBatch();
 }
 
 void loop() {
   updateLEDs();
 
-  if (digitalRead(BTN_START) == LOW) {
-    lcdStatus("Criando lote...");
+  if (digitalRead(botao1) == LOW) {
+    showStatus("Criando", "lote");
+
     HTTPClient http;
+    http.setTimeout(60000);
     http.begin(API_BASE + "/batches/create");
     http.addHeader("Content-Type", "application/json");
 
@@ -131,18 +179,24 @@ void loop() {
     if (code > 0) {
       String resp = http.getString();
       StaticJsonDocument<256> json;
-      deserializeJson(json, resp);
-      saveBatch(json["batchId"].as<String>());
-      lcdStatus("Lote vinculado", batchId);
+      DeserializationError err = deserializeJson(json, resp);
+      if (!err && json.containsKey("batchId")) {
+        saveBatch(json["batchId"].as<String>());
+        showBatch();
+      } else {
+        showStatus("Erro", "resposta");
+      }
+    } else {
+      showStatus("Erro HTTP", String(code));
     }
 
     http.end();
     delay(800);
   }
 
-  if (digitalRead(BTN_RESET) == LOW) {
+  if (digitalRead(botao2) == LOW) {
     resetBatch();
-    lcdStatus("Lote resetado");
+    showStatus("Lote", "resetado");
     delay(800);
   }
 
